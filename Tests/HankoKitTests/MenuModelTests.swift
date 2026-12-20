@@ -104,6 +104,66 @@ final class MenuModelTests: XCTestCase {
         XCTAssertTrue(SealMenu(items: [dry]).entries[0].after.contains("Signing this also starts a dry run of praxis job 0123456789ab: serve-starts on phobos as uid 501."))
     }
 
+    /// Codex review of e04661b: each field must be one praxis would accept, and a batch is never a one-job start.
+    /// Finding 1: the start rule (praxis StartRule::parse: node_ok node, u32 uid). Finding 2: the job id (12 lowercase hex,
+    /// model.rs id_ok). Finding 3: any `praxis-batch-job: ` line makes praxis read the text as a batch (is_batch).
+    func testNoStartPromiseUnlessPraxisWouldAcceptEveryField() throws {
+        let job = "praxis-job: 0123456789ab"
+        let digest = "praxis-digest: sha256:" + String(repeating: "a", count: 64)
+        let mode = "praxis-mode: apply"
+        func text(job: String = job, start: String) -> String { "\(job)\n\(digest)\n\(mode)\npraxis-start: \(start)" }
+        let refused: [(String, String)] = [
+            // finding 1: start rules praxis would not parse as a serve start
+            (text(start: "serve-starts on phobos"), "no uid"),
+            (text(start: "serve-starts on phobos as uid"), "empty uid"),
+            (text(start: "serve-starts on phobos as uid "), "empty uid, trailing space trimmed"),
+            (text(start: "serve-starts on phobos as uid -1"), "negative uid"),
+            (text(start: "serve-starts on phobos as uid +501"), "signed uid"),
+            (text(start: "serve-starts on phobos as uid 5O1"), "letter in uid"),
+            (text(start: "serve-starts on phobos as uid 4294967296"), "uid over u32"),
+            (text(start: "serve-starts on phobos as uid 501 x"), "trailing word"),
+            (text(start: "serve-starts on phobos as uid ٥٠١"), "non-ASCII digits"),
+            (text(start: "serve-starts on  as uid 501"), "empty node"),
+            (text(start: "serve-starts on -phobos as uid 501"), "node starts with a dash"),
+            (text(start: "serve-starts on bobby@phobos as uid 501"), "node with a user part"),
+            (text(start: "serve-starts on pho bos as uid 501"), "node with a space"),
+            (text(start: "serve-starts on pho;bos as uid 501"), "node with shell syntax"),
+            (text(start: "serve-starts on phöbos as uid 501"), "non-ASCII node"),
+            (text(start: "serve-starts on " + String(repeating: "n", count: 101) + " as uid 501"), "node over 100"),
+            (text(start: "serve-starts phobos as uid 501"), "no ' on '"),
+            (text(start: "uid 501"), "uid start without a terminal"),
+            // finding 2: job ids outside praxis's format
+            (text(job: "praxis-job: 0123456789a", start: "serve-starts on phobos as uid 501"), "11 hex"),
+            (text(job: "praxis-job: 0123456789abc", start: "serve-starts on phobos as uid 501"), "13 hex"),
+            (text(job: "praxis-job: 0123456789AB", start: "serve-starts on phobos as uid 501"), "upper hex"),
+            (text(job: "praxis-job: 0123456789ag", start: "serve-starts on phobos as uid 501"), "not hex"),
+            (text(job: "praxis-job: darwin-switch", start: "serve-starts on phobos as uid 501"), "a name, not an id"),
+            // finding 3: one job's binding mixed with batch lines is a batch to praxis
+            (text(start: "serve-starts on phobos as uid 501") + "\npraxis-batch-job: 0123456789ab sha256:" + String(repeating: "a", count: 64) + " claim/x", "batch line after"),
+            ("praxis-batch-job: ba9876543210 sha256:" + String(repeating: "b", count: 64) + " claim/y\n" + text(start: "serve-starts on phobos as uid 501"), "batch line before"),
+            ("praxis-batch: 1 jobs, one signature; each runs once\npraxis-batch-id: 0123456789ab\npraxis-batch-digest: sha256:" + String(repeating: "c", count: 64)
+                + "\npraxis-batch-job: 0123456789ab sha256:" + String(repeating: "a", count: 64) + " claim/x\n\(mode)\npraxis-start: serve-starts on phobos as uid 501", "a pure batch"),
+        ]
+        for (t, why) in refused {
+            var it = try item(); it.text = t
+            XCTAssertNil(it.startOnSign, why)
+            let e = SealMenu(items: [it]).entries[0]
+            XCTAssertEqual(e.approveTitle, "Approve with Touch ID", why)
+            XCTAssertFalse(e.after.contains { $0.hasPrefix("Signing this also starts") }, why)
+        }
+        let accepted: [(String, String)] = [
+            (text(start: "serve-starts on phobos as uid 501"), "plain"),
+            (text(start: "serve-starts on orthrus.tail-net_1 as uid 0"), "node with . _ and digits, uid 0"),
+            (text(start: "serve-starts on phobos as uid 4294967295"), "u32 max"),
+            (text(start: "serve-starts on phobos as uid 501").replacingOccurrences(of: "\n", with: "\r\n"), "CRLF lines, as Rust lines() reads them"),
+        ]
+        for (t, why) in accepted {
+            var it = try item(); it.text = t
+            XCTAssertNotNil(it.startOnSign, why)
+            XCTAssertEqual(SealMenu(items: [it]).entries[0].approveTitle, "Approve and start with Touch ID", why)
+        }
+    }
+
     /// Codex review of a37563d, finding 2: an item that can only be declined promises no start, whatever its text says.
     func testNoStartPromiseOnAnUnsignableItem() throws {
         let text = "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "a", count: 64)

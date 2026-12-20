@@ -52,14 +52,20 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The praxis job a touch would also start, or nil. All of these must hold, each read the way praxis reads it (the first
-    /// `<key>: ` line, trimmed; bdelanghe/praxis src/approval.rs `field`):
-    /// - `praxis-job:` names a job (one token, no spaces): the text binds one job, so a batch or a start order is not this;
+    /// The praxis job a touch would also start, or nil. Each field is read the way praxis reads it (bdelanghe/praxis
+    /// src/approval.rs `field`: the first line starting `<key>: `, value trimmed; lines split as Rust's `lines()` does),
+    /// and each must be one praxis itself would accept:
+    /// - no line starts `praxis-batch-job: `: praxis reads any such text as a batch (approval.rs `is_batch`), whatever else
+    ///   it says, so a text mixing one job's binding with batch lines is not a one-job start;
+    /// - `praxis-job:` is a job id: 12 lowercase hex (model.rs `id_ok`);
     /// - `praxis-digest:` is `sha256:` and 64 lowercase hex digits: the exact job content the sign is bound to;
-    /// - `praxis-mode:` is `apply` or `dry`;
-    /// - `praxis-start:` is `serve-starts on <node> ...`: praxis's serve pass starts it when the approval lands.
-    /// Anything else (a terminal start, a malformed binding, a text that is not a praxis job) still needs a start after the
-    /// sign, so hanko must not say the touch starts it. nil is the safe answer: the plain label promises nothing more.
+    /// - `praxis-mode:` is `apply` or `dry` (model.rs `Mode::parse`);
+    /// - `praxis-start:` is exactly `serve-starts on <node> as uid <n>`, with `<node>` a plain node id (model.rs `node_ok`)
+    ///   and `<n>` ASCII digits that fit a u32 (approval.rs `StartRule::parse`, `parse_uid`): praxis's serve pass on that
+    ///   node starts it when the approval lands.
+    /// Anything else (a terminal start, a malformed binding, a batch, a text that is not a praxis job) still needs a start
+    /// after the sign, or would not start at all, so hanko must not say the touch starts it. nil is the safe answer: the
+    /// plain label promises nothing more.
     public struct StartOnSign: Equatable, Sendable {
         public var job: String
         public var digest: String
@@ -68,18 +74,38 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var startOnSign: StartOnSign? {
-        let lines = text.components(separatedBy: "\n")
+        // Rust's str::lines: a line ends at \n or \r\n. (Swift reads \r\n as one Character, so fold it to \n first; a lone
+        // \r is not a line end to either.)
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         func field(_ key: String) -> String? {
             let prefix = key + ": "
             guard let line = lines.first(where: { $0.hasPrefix(prefix) }) else { return nil }
-            return line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            return line.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let job = field("praxis-job"), !job.isEmpty, !job.contains(" "),
-              let digest = field("praxis-digest"), digest.hasPrefix("sha256:"),
-              digest.dropFirst(7).count == 64, digest.dropFirst(7).allSatisfy({ "0123456789abcdef".contains($0) }),
+        func lowerHex(_ s: Substring, count: Int) -> Bool {
+            s.utf8.count == count && s.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+        }
+        guard !lines.contains(where: { $0.hasPrefix("praxis-batch-job: ") }),
+              let job = field("praxis-job"), lowerHex(Substring(job), count: 12),
+              let digest = field("praxis-digest"), digest.hasPrefix("sha256:"), lowerHex(digest.dropFirst(7), count: 64),
               let mode = field("praxis-mode"), mode == "apply" || mode == "dry",
-              let start = field("praxis-start"), start.hasPrefix("serve-starts on ") else { return nil }
+              let start = field("praxis-start"), Self.isServeStart(start) else { return nil }
         return StartOnSign(job: job, digest: digest, mode: mode, start: start)
+    }
+
+    /// praxis's `StartRule::parse` for the serve form: `serve-starts on <node> as uid <n>`. The node is split at the first
+    /// ` as uid `, as praxis does, and must be a plain node id (`node_ok`: 1 to 100 of ASCII letters, digits, `.`, `_`,
+    /// `-`, not starting with `-`); the uid must be ASCII digits that fit a u32.
+    static func isServeStart(_ s: String) -> Bool {
+        let head = "serve-starts on "
+        guard s.hasPrefix(head) else { return false }
+        let rest = s.dropFirst(head.count)
+        guard let sep = rest.range(of: " as uid ") else { return false }
+        let node = rest[rest.startIndex..<sep.lowerBound], uid = rest[sep.upperBound...]
+        let nodeOK = !node.isEmpty && node.utf8.count <= 100 && !node.hasPrefix("-")
+            && node.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || ".-_".unicodeScalars.contains($0)) }
+        let uidOK = !uid.isEmpty && uid.utf8.allSatisfy { (0x30...0x39).contains($0) } && UInt32(uid) != nil
+        return nodeOK && uidOK
     }
 
     /// Why this item may only be declined, or nil when it may be signed.
