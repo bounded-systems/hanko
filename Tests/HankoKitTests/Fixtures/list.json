@@ -1,0 +1,25 @@
+[
+  {
+    "id": "e6070e991555",
+    "created_at": "2026-12-12T16:00:00.000Z",
+    "as": "bobby",
+    "to": "work-assistant",
+    "text": "merge bdelanghe/chitin#80\npin: bdelanghe/chitin#80@0123456789abcdef0123456789abcdef01234567",
+    "brief": {
+      "ask": "Tell work-assistant to merge bdelanghe/chitin#80",
+      "why": "Only you may merge excluded paths",
+      "effect": "work-assistant merges #80 into main",
+      "undo": { "can": "partly", "how": "revert the merge commit" }
+    },
+    "queued_by": "test-queuer",
+    "origin": { "seat": "test-queuer", "host": "test-host", "verified": "key", "via": "routed" },
+    "blobs_ok": true,
+    "pins": [{ "repo": "bdelanghe/chitin", "pr": 80, "sha": "0123456789abcdef0123456789abcdef01234567" }],
+    "chars": 91,
+    "text_hash": "646e08e0",
+    "age_s": 300,
+    "expired": false,
+    "gated": true,
+    "declined": false
+  }
+]

@@ -1,0 +1,17 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    # Hosted macOS is off for this account ($0 limit; bdelanghe/chitin gates signer-se the same way). The build that ships is
+    # flake.nix's, built by home's CI; this job only runs `swift test` when HOSTED_RUNNERS is turned on.
+    if: vars.HOSTED_RUNNERS == 'on'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
