@@ -59,20 +59,66 @@ final class MenuModelTests: XCTestCase {
         first.text = head + "praxis-start: uid 501 at a terminal\npraxis-start: serve-starts on phobos as uid 501"
         let plain = try item()
 
-        XCTAssertEqual(serve.startsOnSign, "serve-starts on phobos as uid 501")
-        XCTAssertNil(terminal.startsOnSign)
-        XCTAssertNil(first.startsOnSign)
-        XCTAssertNil(plain.startsOnSign)
+        XCTAssertEqual(serve.startOnSign, PendingItem.StartOnSign(job: "0123456789ab", digest: "sha256:" + String(repeating: "a", count: 64),
+                                                                   mode: "apply", start: "serve-starts on phobos as uid 501"))
+        XCTAssertNil(terminal.startOnSign)
+        XCTAssertNil(first.startOnSign)
+        XCTAssertNil(plain.startOnSign)
 
         let m = SealMenu(items: [serve, terminal, plain])
         XCTAssertEqual(m.entries[0].approveTitle, "Approve and start with Touch ID")
-        XCTAssertTrue(m.entries[0].after.contains("Signing this also starts the job: serve-starts on phobos as uid 501."))
+        XCTAssertTrue(m.entries[0].after.contains("Signing this also starts the job of praxis job 0123456789ab: serve-starts on phobos as uid 501."))
         XCTAssertEqual(m.entries[1].approveTitle, "Approve with Touch ID")
         XCTAssertFalse(m.entries[1].after.contains(where: { $0.hasPrefix("Signing this also starts") }))
         XCTAssertEqual(m.entries[2].approveTitle, "Approve with Touch ID")
         XCTAssertTrue(m.dump.contains("  [Approve and start with Touch ID] [Decline]"))
         // The label changes nothing that is signed: the approval still binds the exact text.
         XCTAssertEqual(m.entries[0].textSHA256, serve.textSHA256)
+    }
+
+    /// Codex review of a37563d, finding 1: a serve start with no praxis job binding promises nothing. Each part of the
+    /// binding is required: the job, a sha256 digest of 64 lowercase hex, and a mode of apply or dry.
+    func testNoStartPromiseWithoutTheJobBinding() throws {
+        let digest = "praxis-digest: sha256:" + String(repeating: "a", count: 64)
+        let start = "praxis-start: serve-starts on phobos as uid 501"
+        let texts = [
+            start,                                                                              // no binding at all
+            "praxis-start-order: 0123456789ab\n\(digest)\npraxis-mode: apply\n\(start)",           // a start order, not a sign
+            "praxis-job: 0123456789ab\npraxis-mode: apply\n\(start)",                              // no digest
+            "praxis-job: 0123456789ab\npraxis-digest: deadbeef\npraxis-mode: apply\n\(start)",      // digest not sha256:
+            "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "A", count: 64) + "\npraxis-mode: apply\n\(start)", // upper hex
+            "praxis-job: 0123456789ab\npraxis-digest: sha256:abc\npraxis-mode: apply\n\(start)",    // short digest
+            "praxis-job: 0123456789ab\n\(digest)\n\(start)",                                        // no mode
+            "praxis-job: 0123456789ab\n\(digest)\npraxis-mode: maybe\n\(start)",                   // unknown mode
+            "praxis-job: \n\(digest)\npraxis-mode: apply\n\(start)",                               // empty job
+            "praxis-job: two words\n\(digest)\npraxis-mode: apply\n\(start)",                      // not one token
+        ]
+        for t in texts {
+            var it = try item(); it.text = t
+            XCTAssertNil(it.startOnSign, t)
+            XCTAssertEqual(SealMenu(items: [it]).entries[0].approveTitle, "Approve with Touch ID", t)
+        }
+        var dry = try item()
+        dry.text = "praxis-job: 0123456789ab\n\(digest)\npraxis-mode: dry\n\(start)"
+        XCTAssertEqual(dry.startOnSign?.mode, "dry")
+        XCTAssertTrue(SealMenu(items: [dry]).entries[0].after.contains("Signing this also starts a dry run of praxis job 0123456789ab: serve-starts on phobos as uid 501."))
+    }
+
+    /// Codex review of a37563d, finding 2: an item that can only be declined promises no start, whatever its text says.
+    func testNoStartPromiseOnAnUnsignableItem() throws {
+        let text = "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "a", count: 64)
+            + "\npraxis-mode: apply\npraxis-start: serve-starts on phobos as uid 501"
+        var expired = try item(); expired.text = text; expired.expired = true
+        var declined = try item(); declined.id = "dddddddddddd"; declined.text = text; declined.declined = true
+        var badBlob = try item(); badBlob.id = "eeeeeeeeeeee"; badBlob.text = text; badBlob.blobs_ok = false
+        var noOrigin = try item(); noOrigin.id = "ffffffffffff"; noOrigin.text = text; noOrigin.origin = nil
+        let m = SealMenu(items: [expired, declined, badBlob, noOrigin])
+        for e in m.entries {
+            XCTAssertNotNil(e.unsignable)
+            XCTAssertFalse(e.after.contains(where: { $0.hasPrefix("Signing this also starts") }), e.id)
+            XCTAssertEqual(e.approveTitle, "Approve with Touch ID", e.id)
+        }
+        XCTAssertFalse(m.dump.contains("Approve and start"))
     }
 
     /// An unsignable item is refused without running chitin (a guard, not a crash).

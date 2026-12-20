@@ -52,15 +52,34 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Where signing this text also starts the job: the value of a praxis `praxis-start: serve-starts on <node> as uid <uid>`
-    /// line, read the way praxis reads it (the first `praxis-start: ` line, trimmed; bdelanghe/praxis src/approval.rs `field`).
-    /// nil for any other start (`uid N at a terminal`) and for texts that are not praxis jobs: those still need a start
-    /// after the sign, so hanko must not say the touch starts them.
-    public var startsOnSign: String? {
-        let key = "praxis-start: "
-        guard let line = text.components(separatedBy: "\n").first(where: { $0.hasPrefix(key) }) else { return nil }
-        let value = line.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
-        return value.hasPrefix("serve-starts on ") ? value : nil
+    /// The praxis job a touch would also start, or nil. All of these must hold, each read the way praxis reads it (the first
+    /// `<key>: ` line, trimmed; bdelanghe/praxis src/approval.rs `field`):
+    /// - `praxis-job:` names a job (one token, no spaces): the text binds one job, so a batch or a start order is not this;
+    /// - `praxis-digest:` is `sha256:` and 64 lowercase hex digits: the exact job content the sign is bound to;
+    /// - `praxis-mode:` is `apply` or `dry`;
+    /// - `praxis-start:` is `serve-starts on <node> ...`: praxis's serve pass starts it when the approval lands.
+    /// Anything else (a terminal start, a malformed binding, a text that is not a praxis job) still needs a start after the
+    /// sign, so hanko must not say the touch starts it. nil is the safe answer: the plain label promises nothing more.
+    public struct StartOnSign: Equatable, Sendable {
+        public var job: String
+        public var digest: String
+        public var mode: String
+        public var start: String
+    }
+
+    public var startOnSign: StartOnSign? {
+        let lines = text.components(separatedBy: "\n")
+        func field(_ key: String) -> String? {
+            let prefix = key + ": "
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+            return line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        }
+        guard let job = field("praxis-job"), !job.isEmpty, !job.contains(" "),
+              let digest = field("praxis-digest"), digest.hasPrefix("sha256:"),
+              digest.dropFirst(7).count == 64, digest.dropFirst(7).allSatisfy({ "0123456789abcdef".contains($0) }),
+              let mode = field("praxis-mode"), mode == "apply" || mode == "dry",
+              let start = field("praxis-start"), start.hasPrefix("serve-starts on ") else { return nil }
+        return StartOnSign(job: job, digest: digest, mode: mode, start: start)
     }
 
     /// Why this item may only be declined, or nil when it may be signed.

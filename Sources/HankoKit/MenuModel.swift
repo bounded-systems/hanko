@@ -20,7 +20,8 @@ public struct SealMenu: Equatable, Sendable {
         public var textSHA256: String
         /// nil when the item may be approved; otherwise why only Decline is offered.
         public var unsignable: String?
-        /// The approve row's label. One touch both approves and starts when the text says so (`startsOnSign`).
+        /// The approve row's label. One touch both approves and starts when the text binds a praxis job that starts on signing
+        /// (`startOnSign`) and the item can be signed.
         public var approveTitle: String
     }
 
@@ -66,16 +67,19 @@ public struct SealMenu: Equatable, Sendable {
         var after: [String] = []
         for p in item.pins ?? [] { after.append("Pinned: \(p.repo)#\(p.pr) at \(String(p.sha.prefix(12)))") }
         let unsignable = item.unsignableReason
-        if let start = item.startsOnSign {
-            // Bobby's rule (2026-12-20): one touch per decision. Say so before the touch, in the words fleet rows use.
-            after.append("Signing this also starts the job: \(start).")
+        // Bobby's rule (2026-12-20): one touch per decision. Say so before the touch, in the words fleet rows use, and only
+        // when the touch can happen: an item that can only be declined starts nothing.
+        let starts = unsignable == nil ? item.startOnSign : nil
+        if let s = starts {
+            let run = s.mode == "dry" ? "a dry run" : "the job"
+            after.append("Signing this also starts \(run) of praxis job \(s.job): \(s.start).")
         }
         if let u = unsignable { after.append("Cannot be signed: \(u) You may decline it.") }
         let head = item.brief?.ask ?? lines.first ?? item.id
         let title = [head, item.originLine, item.ageLine].filter { !$0.isEmpty }.joined(separator: ". ")
         return Entry(id: item.id, title: unsignable == nil ? title : "Decline only: \(title)", rows: rows,
                      textTitle: textTitle, textRows: lines, after: after, textSHA256: item.textSHA256, unsignable: unsignable,
-                     approveTitle: item.startsOnSign == nil ? "Approve with Touch ID" : "Approve and start with Touch ID")
+                     approveTitle: starts == nil ? "Approve with Touch ID" : "Approve and start with Touch ID")
     }
 
     /// A text line as a menu row: an empty line is said in words.
