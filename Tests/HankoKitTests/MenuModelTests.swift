@@ -46,6 +46,35 @@ final class MenuModelTests: XCTestCase {
         XCTAssertEqual(SealMenu(items: []).summary, "Hanko: nothing waiting for your signature")
     }
 
+    /// One touch per decision: a praxis job signed to start on signing says, before the touch, that the touch starts it.
+    /// Any other start (a terminal) or a text that is not a praxis job keeps the plain approve label.
+    func testSaysWhenSigningAlsoStartsTheJob() throws {
+        let head = "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "a", count: 64) + "\npraxis-mode: apply\npraxis-boundary: session\n"
+        var serve = try item()
+        serve.text = head + "praxis-start: serve-starts on phobos as uid 501\npraxis: darwin switch"
+        var terminal = try item(); terminal.id = "bbbbbbbbbbbb"
+        terminal.text = head + "praxis-start: uid 501 at a terminal\npraxis: darwin switch"
+        // praxis reads the first praxis-start line; so does hanko.
+        var first = try item(); first.id = "cccccccccccc"
+        first.text = head + "praxis-start: uid 501 at a terminal\npraxis-start: serve-starts on phobos as uid 501"
+        let plain = try item()
+
+        XCTAssertEqual(serve.startsOnSign, "serve-starts on phobos as uid 501")
+        XCTAssertNil(terminal.startsOnSign)
+        XCTAssertNil(first.startsOnSign)
+        XCTAssertNil(plain.startsOnSign)
+
+        let m = SealMenu(items: [serve, terminal, plain])
+        XCTAssertEqual(m.entries[0].approveTitle, "Approve and start with Touch ID")
+        XCTAssertTrue(m.entries[0].after.contains("Signing this also starts the job: serve-starts on phobos as uid 501."))
+        XCTAssertEqual(m.entries[1].approveTitle, "Approve with Touch ID")
+        XCTAssertFalse(m.entries[1].after.contains(where: { $0.hasPrefix("Signing this also starts") }))
+        XCTAssertEqual(m.entries[2].approveTitle, "Approve with Touch ID")
+        XCTAssertTrue(m.dump.contains("  [Approve and start with Touch ID] [Decline]"))
+        // The label changes nothing that is signed: the approval still binds the exact text.
+        XCTAssertEqual(m.entries[0].textSHA256, serve.textSHA256)
+    }
+
     /// An unsignable item is refused without running chitin (a guard, not a crash).
     func testApproveRefusesUnsignableWithoutRunningChitin() async throws {
         var it = try item(); it.expired = true

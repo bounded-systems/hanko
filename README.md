@@ -4,6 +4,7 @@ A macOS menu bar item that signs chitin's queued `--as bobby` intents with Touch
 
 - **Menu bar:** a 判 seal, with the number of intents that can still be signed beside it. VoiceOver reads it as "Hanko: N waiting for your signature". Each intent's submenu shows its origin, then the queuer's unverified brief, then the exact signed text line by line, then pins, and then Approve with Touch ID and Decline. It handles one item per press. No window, no Dock icon (`LSUIElement`).
 - **Be told, not poll:** it re-lists when chitin's pending directory changes (a debounced kqueue watch), when the menu opens, and after an answer. There is no timer.
+- **One touch per decision:** when the signed text is a praxis job whose `praxis-start:` line is `serve-starts on <node> as uid <uid>`, the submenu says "Signing this also starts the job" and the button reads Approve and start with Touch ID. That one Touch ID is the approval and the start: praxis's serve pass starts the job when the approval lands. Any other start keeps the plain label.
 - **`Hanko --dump`** prints the menu as text and exits.
 
 - Contract: bdelanghe/chitin `docs/HANKO.md`. Its fixtures are copied in `Tests/HankoKitTests/Fixtures`, so drift in chitin fails here.

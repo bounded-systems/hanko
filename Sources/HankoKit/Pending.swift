@@ -52,6 +52,17 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Where signing this text also starts the job: the value of a praxis `praxis-start: serve-starts on <node> as uid <uid>`
+    /// line, read the way praxis reads it (the first `praxis-start: ` line, trimmed; bdelanghe/praxis src/approval.rs `field`).
+    /// nil for any other start (`uid N at a terminal`) and for texts that are not praxis jobs: those still need a start
+    /// after the sign, so hanko must not say the touch starts them.
+    public var startsOnSign: String? {
+        let key = "praxis-start: "
+        guard let line = text.components(separatedBy: "\n").first(where: { $0.hasPrefix(key) }) else { return nil }
+        let value = line.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+        return value.hasPrefix("serve-starts on ") ? value : nil
+    }
+
     /// Why this item may only be declined, or nil when it may be signed.
     public var unsignableReason: String? {
         if expired == true { return "It has expired." }

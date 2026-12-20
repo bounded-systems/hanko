@@ -125,7 +125,7 @@ final class SealBar: NSObject, NSMenuDelegate {
             for r in e.after { sub.addItem(info(r)) }
             sub.addItem(.separator())
             if e.unsignable == nil {
-                sub.addItem(answer("Approve with Touch ID", shown, #selector(approve(_:)), busy: busy))
+                sub.addItem(answer(e.approveTitle, shown, #selector(approve(_:)), busy: busy))
             }
             sub.addItem(answer("Decline", shown, #selector(decline(_:)), busy: busy))
             row.submenu = sub
