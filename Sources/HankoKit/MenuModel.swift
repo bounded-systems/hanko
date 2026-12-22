@@ -20,8 +20,7 @@ public struct SealMenu: Equatable, Sendable {
         public var textSHA256: String
         /// nil when the item may be approved; otherwise why only Decline is offered.
         public var unsignable: String?
-        /// The approve row's label. One touch both approves and starts when the text binds a praxis job that starts on signing
-        /// (`startOnSign`) and the item can be signed.
+        /// The approve row's label. It says so when the touch also starts jobs, or may (`startOnSign`), and the item can be signed.
         public var approveTitle: String
     }
 
@@ -69,17 +68,29 @@ public struct SealMenu: Equatable, Sendable {
         let unsignable = item.unsignableReason
         // Bobby's rule (2026-12-20): one touch per decision. Say so before the touch, in the words fleet rows use, and only
         // when the touch can happen: an item that can only be declined starts nothing.
-        let starts = unsignable == nil ? item.startOnSign : nil
-        if let s = starts {
-            let run = s.mode == "dry" ? "a dry run" : "the job"
-            after.append("Signing this also starts \(run) of praxis job \(s.job): \(s.start).")
+        var approveTitle = "Approve with Touch ID"
+        switch unsignable == nil ? item.startOnSign : nil {
+        case .job(let id, let start):
+            after.append("Signing this starts praxis job \(id) at once on \(PendingItem.serveNode(start)).")
+            approveTitle = "Approve and start with Touch ID"
+        case .batch(let count, let start):
+            let jobs = count == 1 ? "1 job" : "\(count) jobs"
+            after.append("Signing this starts \(jobs) at once on \(PendingItem.serveNode(start)).")
+            approveTitle = "Approve and start \(jobs) with Touch ID"
+        case .dry:
+            after.append("Praxis will not start a job from this: it is signed for a dry run only.")
+        case .unreadable:
+            after.append("Caution: hanko cannot fully read how this text starts jobs. Signing this may also start one or more jobs. Read the exact text first.")
+            approveTitle = "Approve with Touch ID, may also start jobs"
+        case nil:
+            break
         }
         if let u = unsignable { after.append("Cannot be signed: \(u) You may decline it.") }
         let head = item.brief?.ask ?? lines.first ?? item.id
         let title = [head, item.originLine, item.ageLine].filter { !$0.isEmpty }.joined(separator: ". ")
         return Entry(id: item.id, title: unsignable == nil ? title : "Decline only: \(title)", rows: rows,
                      textTitle: textTitle, textRows: lines, after: after, textSHA256: item.textSHA256, unsignable: unsignable,
-                     approveTitle: starts == nil ? "Approve with Touch ID" : "Approve and start with Touch ID")
+                     approveTitle: approveTitle)
     }
 
     /// A text line as a menu row: an empty line is said in words.

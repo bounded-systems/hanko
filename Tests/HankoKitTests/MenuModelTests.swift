@@ -59,25 +59,36 @@ final class MenuModelTests: XCTestCase {
         first.text = head + "praxis-start: uid 501 at a terminal\npraxis-start: serve-starts on phobos as uid 501"
         let plain = try item()
 
-        XCTAssertEqual(serve.startOnSign, PendingItem.StartOnSign(job: "0123456789ab", digest: "sha256:" + String(repeating: "a", count: 64),
-                                                                   mode: "apply", start: "serve-starts on phobos as uid 501"))
+        XCTAssertEqual(serve.startOnSign, .job(id: "0123456789ab", start: "serve-starts on phobos as uid 501"))
         XCTAssertNil(terminal.startOnSign)
         XCTAssertNil(first.startOnSign)
         XCTAssertNil(plain.startOnSign)
 
         let m = SealMenu(items: [serve, terminal, plain])
         XCTAssertEqual(m.entries[0].approveTitle, "Approve and start with Touch ID")
-        XCTAssertTrue(m.entries[0].after.contains("Signing this also starts the job of praxis job 0123456789ab: serve-starts on phobos as uid 501."))
+        XCTAssertTrue(m.entries[0].after.contains("Signing this starts praxis job 0123456789ab at once on phobos."))
         XCTAssertEqual(m.entries[1].approveTitle, "Approve with Touch ID")
-        XCTAssertFalse(m.entries[1].after.contains(where: { $0.hasPrefix("Signing this also starts") }))
+        XCTAssertFalse(m.entries[1].after.contains(where: { $0.hasPrefix("Signing this starts") }))
         XCTAssertEqual(m.entries[2].approveTitle, "Approve with Touch ID")
         XCTAssertTrue(m.dump.contains("  [Approve and start with Touch ID] [Decline]"))
         // The label changes nothing that is signed: the approval still binds the exact text.
         XCTAssertEqual(m.entries[0].textSHA256, serve.textSHA256)
     }
 
-    /// Codex review of a37563d, finding 1: a serve start with no praxis job binding promises nothing. Each part of the
-    /// binding is required: the job, a sha256 digest of 64 lowercase hex, and a mode of apply or dry.
+    static let caution = "Caution: hanko cannot fully read how this text starts jobs. Signing this may also start one or more jobs. Read the exact text first."
+
+    /// The text asks for a start hanko cannot fully read: no promise, but a caution row and a button that says it may start.
+    func assertCaution(_ text: String, _ why: String, line: UInt = #line) throws {
+        var it = try item(); it.text = text
+        XCTAssertEqual(it.startOnSign, .unreadable, why, line: line)
+        let m = SealMenu(items: [it])
+        XCTAssertEqual(m.entries[0].approveTitle, "Approve with Touch ID, may also start jobs", why, line: line)
+        XCTAssertTrue(m.entries[0].after.contains(Self.caution), why, line: line)
+        XCTAssertFalse(m.dump.contains("Signing this starts"), why, line: line)
+    }
+
+    /// Codex review of a37563d, finding 1: a serve start with no praxis job binding promises nothing, and says so with a
+    /// caution. Each part is required: the job, a sha256 digest of 64 lowercase hex, and a mode of apply or dry.
     func testNoStartPromiseWithoutTheJobBinding() throws {
         let digest = "praxis-digest: sha256:" + String(repeating: "a", count: 64)
         let start = "praxis-start: serve-starts on phobos as uid 501"
@@ -93,20 +104,85 @@ final class MenuModelTests: XCTestCase {
             "praxis-job: \n\(digest)\npraxis-mode: apply\n\(start)",                               // empty job
             "praxis-job: two words\n\(digest)\npraxis-mode: apply\n\(start)",                      // not one token
         ]
-        for t in texts {
-            var it = try item(); it.text = t
-            XCTAssertNil(it.startOnSign, t)
-            XCTAssertEqual(SealMenu(items: [it]).entries[0].approveTitle, "Approve with Touch ID", t)
-        }
-        var dry = try item()
-        dry.text = "praxis-job: 0123456789ab\n\(digest)\npraxis-mode: dry\n\(start)"
-        XCTAssertEqual(dry.startOnSign?.mode, "dry")
-        XCTAssertTrue(SealMenu(items: [dry]).entries[0].after.contains("Signing this also starts a dry run of praxis job 0123456789ab: serve-starts on phobos as uid 501."))
+        for t in texts { try assertCaution(t, t) }
     }
 
-    /// Codex review of e04661b: each field must be one praxis would accept, and a batch is never a one-job start.
+    /// praxis's serve pass always applies, and refuses a dry signature (ops.rs serve_starts, approval.rs mode_ok).
+    func testDryRunPromisesNoStart() throws {
+        let hex = String(repeating: "a", count: 64)
+        for binding in ["praxis-job: 0123456789ab\npraxis-digest: sha256:\(hex)", "praxis-batch-job: 0123456789ab sha256:\(hex) claim/x"] {
+            var dry = try item()
+            dry.text = binding + "\npraxis-mode: dry\npraxis-start: serve-starts on phobos as uid 501"
+            XCTAssertEqual(dry.startOnSign, .dry)
+            let e = SealMenu(items: [dry]).entries[0]
+            XCTAssertEqual(e.approveTitle, "Approve with Touch ID")
+            XCTAssertTrue(e.after.contains("Praxis will not start a job from this: it is signed for a dry run only."))
+            XCTAssertFalse(e.after.contains { $0.hasPrefix("Signing this starts") })
+        }
+    }
+
+    /// One signature on a batch starts every job it lists (praxis Batch::of, batch_text_with): the row and button say how many.
+    func testBatchSaysHowManyJobsItStarts() throws {
+        func batch(_ ids: [String], start: String = "serve-starts on phobos as uid 501") -> String {
+            "praxis-batch: \(ids.count) jobs, one signature; each runs once\npraxis-batch-id: 0123456789ab\npraxis-batch-digest: sha256:"
+                + String(repeating: "c", count: 64) + "\n"
+                + ids.map { "praxis-batch-job: \($0) sha256:" + String(repeating: "a", count: 64) + " claim/x" }.joined(separator: "\n")
+                + "\npraxis-mode: apply\npraxis-start: \(start)\nleft out, signed alone:\n  dddddddddddd claim/w: widens\npraxis: jobs from seat-a: one; two"
+        }
+        let three = ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]
+        for (ids, jobs) in [(three, "3 jobs"), ([three[0]], "1 job")] {
+            var it = try item(); it.text = batch(ids)
+            XCTAssertEqual(it.startOnSign, .batch(count: ids.count, start: "serve-starts on phobos as uid 501"))
+            let m = SealMenu(items: [it])
+            XCTAssertEqual(m.entries[0].approveTitle, "Approve and start \(jobs) with Touch ID")
+            XCTAssertTrue(m.entries[0].after.contains("Signing this starts \(jobs) at once on phobos."))
+            XCTAssertTrue(m.dump.contains("  [Approve and start \(jobs) with Touch ID] [Decline]"))
+        }
+        // One job's binding mixed with batch lines is a batch to praxis (is_batch), so only the batch lines count.
+        var mixed = try item()
+        mixed.text = "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "a", count: 64) + "\n" + batch(three)
+        XCTAssertEqual(mixed.startOnSign, .batch(count: 3, start: "serve-starts on phobos as uid 501"))
+        // A batch started by hand starts nothing on signing.
+        var byHand = try item(); byHand.text = batch(three, start: "uid 501 at a terminal")
+        XCTAssertNil(byHand.startOnSign)
+        XCTAssertEqual(SealMenu(items: [byHand]).entries[0].approveTitle, "Approve with Touch ID")
+
+        try assertCaution(batch(["aaaaaaaaaaaa", "aaaaaaaaaaaa"]), "a job listed twice")
+        try assertCaution(batch(["aaaaaaaaaaaa", "not-an-id"]), "a bad job id")
+        try assertCaution(batch(three).replacingOccurrences(of: "bbbbbbbbbbbb sha256:", with: "bbbbbbbbbbbb md5:"), "a bad digest")
+    }
+
+    /// praxis compares bytes, so a line end Swift folds into one Character must not hide a start line; and a start line
+    /// behind a break praxis does not split at gets a caution, not silence.
+    func testOddLineEndingsDoNotHideAStart() throws {
+        let lines = ["note", "praxis-job: 0123456789ab", "praxis-digest: sha256:" + String(repeating: "a", count: 64), "praxis-mode: apply",
+                     "praxis-start: serve-starts on phobos as uid 501", "praxis: x"]
+        for end in ["\n", "\r\n", "\r\r\n", "\n\r\n", " \r\r\r\n"] {
+            var it = try item(); it.text = lines.joined(separator: end)
+            XCTAssertEqual(it.startOnSign, .job(id: "0123456789ab", start: "serve-starts on phobos as uid 501"), end.debugDescription)
+            XCTAssertEqual(SealMenu(items: [it]).entries[0].approveTitle, "Approve and start with Touch ID", end.debugDescription)
+        }
+        for end in ["\r", "\u{2028}", "\u{0B}", "\u{85}"] { try assertCaution(lines.joined(separator: end), end.debugDescription) }
+    }
+
+    /// A line that looks like a start line but is not one praxis parses is never passed over in silence.
+    func testOddStartLinesGetACaution() throws {
+        let head = "praxis-job: 0123456789ab\npraxis-digest: sha256:" + String(repeating: "a", count: 64) + "\npraxis-mode: apply\n"
+        for odd in [" praxis-start: serve-starts on phobos as uid 501", "praxis-start:serve-starts on phobos as uid 501",
+                    "praxis-start serve-starts on phobos", "Praxis-Start: serve-starts on phobos as uid 501", "praxis-start:",
+                    "praxis-\u{200B}start: serve-starts on phobos as uid 501", "praxis-start: \u{301}serve-starts on phobos as uid 501",
+                    "praxis_start: serve-starts on phobos as uid 501", "praxis-start: at once on phobos", "praxis-start: uid x"] {
+            try assertCaution(head + odd, odd)
+            try assertCaution(head + "praxis-start: uid 501 at a terminal\n" + odd, "after a start by hand: " + odd)
+        }
+        // Words about starting are not a start line.
+        var words = try item(); words.text = head + "praxis-start: uid 501 at a terminal\npraxis: fix serve-starts on phobos\npraxis-start-order: x"
+        XCTAssertNil(words.startOnSign)
+    }
+
+    /// Codex review of e04661b: each field must be one praxis would accept, or hanko promises nothing and shows a caution.
     /// Finding 1: the start rule (praxis StartRule::parse: node_ok node, u32 uid). Finding 2: the job id (12 lowercase hex,
-    /// model.rs id_ok). Finding 3: any `praxis-batch-job: ` line makes praxis read the text as a batch (is_batch).
+    /// model.rs id_ok).
     func testNoStartPromiseUnlessPraxisWouldAcceptEveryField() throws {
         let job = "praxis-job: 0123456789ab"
         let digest = "praxis-digest: sha256:" + String(repeating: "a", count: 64)
@@ -131,26 +207,17 @@ final class MenuModelTests: XCTestCase {
             (text(start: "serve-starts on phöbos as uid 501"), "non-ASCII node"),
             (text(start: "serve-starts on " + String(repeating: "n", count: 101) + " as uid 501"), "node over 100"),
             (text(start: "serve-starts phobos as uid 501"), "no ' on '"),
-            (text(start: "uid 501"), "uid start without a terminal"),
             // finding 2: job ids outside praxis's format
             (text(job: "praxis-job: 0123456789a", start: "serve-starts on phobos as uid 501"), "11 hex"),
             (text(job: "praxis-job: 0123456789abc", start: "serve-starts on phobos as uid 501"), "13 hex"),
             (text(job: "praxis-job: 0123456789AB", start: "serve-starts on phobos as uid 501"), "upper hex"),
             (text(job: "praxis-job: 0123456789ag", start: "serve-starts on phobos as uid 501"), "not hex"),
             (text(job: "praxis-job: darwin-switch", start: "serve-starts on phobos as uid 501"), "a name, not an id"),
-            // finding 3: one job's binding mixed with batch lines is a batch to praxis
-            (text(start: "serve-starts on phobos as uid 501") + "\npraxis-batch-job: 0123456789ab sha256:" + String(repeating: "a", count: 64) + " claim/x", "batch line after"),
-            ("praxis-batch-job: ba9876543210 sha256:" + String(repeating: "b", count: 64) + " claim/y\n" + text(start: "serve-starts on phobos as uid 501"), "batch line before"),
-            ("praxis-batch: 1 jobs, one signature; each runs once\npraxis-batch-id: 0123456789ab\npraxis-batch-digest: sha256:" + String(repeating: "c", count: 64)
-                + "\npraxis-batch-job: 0123456789ab sha256:" + String(repeating: "a", count: 64) + " claim/x\n\(mode)\npraxis-start: serve-starts on phobos as uid 501", "a pure batch"),
         ]
-        for (t, why) in refused {
-            var it = try item(); it.text = t
-            XCTAssertNil(it.startOnSign, why)
-            let e = SealMenu(items: [it]).entries[0]
-            XCTAssertEqual(e.approveTitle, "Approve with Touch ID", why)
-            XCTAssertFalse(e.after.contains { $0.hasPrefix("Signing this also starts") }, why)
-        }
+        for (t, why) in refused { try assertCaution(t, why) }
+        var hand = try item(); hand.text = text(start: "uid 501")
+        XCTAssertNil(hand.startOnSign, "a start by hand, without a terminal")
+        XCTAssertEqual(SealMenu(items: [hand]).entries[0].approveTitle, "Approve with Touch ID")
         let accepted: [(String, String)] = [
             (text(start: "serve-starts on phobos as uid 501"), "plain"),
             (text(start: "serve-starts on orthrus.tail-net_1 as uid 0"), "node with . _ and digits, uid 0"),
@@ -175,7 +242,7 @@ final class MenuModelTests: XCTestCase {
         let m = SealMenu(items: [expired, declined, badBlob, noOrigin])
         for e in m.entries {
             XCTAssertNotNil(e.unsignable)
-            XCTAssertFalse(e.after.contains(where: { $0.hasPrefix("Signing this also starts") }), e.id)
+            XCTAssertFalse(e.after.contains(where: { $0.hasPrefix("Signing this") || $0.hasPrefix("Praxis will") || $0.hasPrefix("Caution") }), e.id)
             XCTAssertEqual(e.approveTitle, "Approve with Touch ID", e.id)
         }
         XCTAssertFalse(m.dump.contains("Approve and start"))
