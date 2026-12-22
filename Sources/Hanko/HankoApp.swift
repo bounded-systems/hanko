@@ -52,7 +52,9 @@ final class SealBar: NSObject, NSMenuDelegate {
         render()
         // Be told, not poll: re-list when chitin's pending directory changes, when the menu opens, and after an answer.
         let w = QueueWatch(path: QueueWatch.defaultPath()) { [weak self] in
-            Task { @MainActor in await self?.reload() }
+            // A let, not the weak var: swiftc 5.10 (nixpkgs, the shipped build) refuses a captured var in a Task.
+            let bar = self
+            Task { @MainActor in await bar?.reload() }
         }
         w.start()
         watch = w
