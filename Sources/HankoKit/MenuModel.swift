@@ -20,6 +20,8 @@ public struct SealMenu: Equatable, Sendable {
         public var textSHA256: String
         /// nil when the item may be approved; otherwise why only Decline is offered.
         public var unsignable: String?
+        /// The approve row's label. It says so when the touch also starts jobs, or may (`startOnSign`), and the item can be signed.
+        public var approveTitle: String
     }
 
     /// Items that can still be signed: the number beside the seal.
@@ -64,11 +66,31 @@ public struct SealMenu: Equatable, Sendable {
         var after: [String] = []
         for p in item.pins ?? [] { after.append("Pinned: \(p.repo)#\(p.pr) at \(String(p.sha.prefix(12)))") }
         let unsignable = item.unsignableReason
+        // Bobby's rule (2026-12-20): one touch per decision. Say so before the touch, in the words fleet rows use, and only
+        // when the touch can happen: an item that can only be declined starts nothing.
+        var approveTitle = "Approve with Touch ID"
+        switch unsignable == nil ? item.startOnSign : nil {
+        case .job(let id, let start):
+            after.append("Signing this starts praxis job \(id) at once on \(PendingItem.serveNode(start)).")
+            approveTitle = "Approve and start with Touch ID"
+        case .batch(let count, let start):
+            let jobs = count == 1 ? "1 job" : "\(count) jobs"
+            after.append("Signing this starts \(jobs) at once on \(PendingItem.serveNode(start)).")
+            approveTitle = "Approve and start \(jobs) with Touch ID"
+        case .dry:
+            after.append("Praxis will not start a job from this: it is signed for a dry run only.")
+        case .unreadable:
+            after.append("Caution: hanko cannot fully read how this text starts jobs. Signing this may also start one or more jobs. Read the exact text first.")
+            approveTitle = "Approve with Touch ID, may also start jobs"
+        case nil:
+            break
+        }
         if let u = unsignable { after.append("Cannot be signed: \(u) You may decline it.") }
         let head = item.brief?.ask ?? lines.first ?? item.id
         let title = [head, item.originLine, item.ageLine].filter { !$0.isEmpty }.joined(separator: ". ")
         return Entry(id: item.id, title: unsignable == nil ? title : "Decline only: \(title)", rows: rows,
-                     textTitle: textTitle, textRows: lines, after: after, textSHA256: item.textSHA256, unsignable: unsignable)
+                     textTitle: textTitle, textRows: lines, after: after, textSHA256: item.textSHA256, unsignable: unsignable,
+                     approveTitle: approveTitle)
     }
 
     /// A text line as a menu row: an empty line is said in words.
@@ -84,7 +106,7 @@ public struct SealMenu: Equatable, Sendable {
             out.append("  " + e.textTitle)
             out += e.textRows.map { "    " + Self.shown($0) }
             out += e.after.map { "  " + $0 }
-            out.append(e.unsignable == nil ? "  [Approve with Touch ID] [Decline]" : "  [Decline]")
+            out.append(e.unsignable == nil ? "  [\(e.approveTitle)] [Decline]" : "  [Decline]")
         }
         return out.joined(separator: "\n")
     }
