@@ -1,0 +1,185 @@
+name: release
+# Builds the arm64 Hanko.app that home pins by hash, and publishes it as a GitHub release. Runs only on a version tag or
+# by hand, never on a pull request or a push to main (Bobby, 2026-12-20: macOS jobs only on release CI, hosted only).
+#
+# The version is chosen here, at release time: the tag (v1.2.3), or the `version` input. Nothing in the tree carries it.
+# By hand it is a dry run unless `publish` is ticked: it tests, builds, checks and keeps the zip as a run artifact.
+# The org makes releases immutable, so a published zip can never be replaced: a fix is a new version.
+#
+# SIGNING: ad hoc (`codesign --sign -`). That seals the bundle and lets Apple silicon run it, but names no developer. It is
+# not Developer ID and not notarized, so a copy downloaded with a browser is refused by Gatekeeper. No secret is used.
+on:
+  push:
+    tags: [ 'v[0-9]+.[0-9]+.[0-9]+' ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, as 1.2.3 (no v)
+        required: true
+        type: string
+      publish:
+        description: Publish the release (off = dry run)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # adds -e and pipefail
+
+jobs:
+  build:
+    name: test and build (arm64)
+    runs-on: macos-15 # GitHub-hosted, arm64
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      sha256: ${{ steps.zip.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the main check below needs history
+          persist-credentials: false
+
+      - name: Choose the version; publish only commits on main
+        id: version
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: |
+          [ "$GITHUB_EVENT_NAME" != push ] || VERSION=${VERSION#v}
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version like 1.2.3"; exit 1; }
+          commit=$(git rev-parse HEAD)
+          if [ "$PUBLISH" = true ]; then
+            git merge-base --is-ancestor "$commit" origin/main || { echo "::error::$commit is not on main; not publishing it"; exit 1; }
+          fi
+          [ "$(uname -m)" = arm64 ] || { echo "::error::this runner is $(uname -m), not arm64"; exit 1; }
+          { echo "version=$VERSION"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      - name: Build Hanko.app
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          app=$RUNNER_TEMP/app/Hanko.app
+          mkdir -p "$app/Contents/MacOS"
+          # One module, as flake.nix builds it (HankoApp.swift imports HankoKit only under SwiftPM).
+          swiftc -O -parse-as-library -module-name Hanko -target arm64-apple-macosx14.0 \
+            Sources/HankoKit/*.swift Sources/Hanko/*.swift -o "$app/Contents/MacOS/Hanko"
+          plist=$(cat Info.plist)
+          printf '%s\n' "${plist//@VERSION@/$VERSION}" > "$app/Contents/Info.plist"
+          chmod 644 "$app/Contents/Info.plist"
+          chmod 755 "$app" "$app/Contents" "$app/Contents/MacOS" "$app/Contents/MacOS/Hanko"
+          # The linker signs only the executable. This seals the whole bundle, Info.plist included.
+          codesign --force --sign - "$app"
+
+      - name: Check the arch, the bundle and the signature
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          app=$RUNNER_TEMP/app/Hanko.app
+          bin=$app/Contents/MacOS/Hanko
+          is() { [ "$2" = "$3" ] || { echo "::error::$1 is '$2', expected '$3'"; exit 1; }; echo "ok: $1 is $2"; }
+          key() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+          is arch "$(lipo -archs "$bin")" arm64
+          is "minimum macOS" "$(vtool -show-build "$bin" | awk '$1 == "minos" { print $2 }')" 14.0
+          plutil -lint "$app/Contents/Info.plist"
+          is identifier "$(key CFBundleIdentifier)" place.bdelanghe.hanko
+          is executable "$(key CFBundleExecutable)" Hanko
+          is version "$(key CFBundleShortVersionString)" "$VERSION"
+          is "build version" "$(key CFBundleVersion)" "$VERSION"
+          is "menu bar only" "$(key LSUIElement)" true
+          # Only libraries that macOS itself ships.
+          otool -L "$bin" | awk 'NR > 1 && $1 !~ "^/(usr/lib|System/Library)/" { print "not a system library: " $1; bad = 1 } END { exit bad }'
+          codesign --verify --strict --verbose=2 "$app"
+          info=$(codesign --display --verbose=2 "$app" 2>&1)
+          echo "$info"
+          grep -qx 'Signature=adhoc' <<< "$info"
+          grep -qx 'Identifier=place.bdelanghe.hanko' <<< "$info"
+          # It starts, and lists the test fixture through a stand-in chitin that can only print that file.
+          fake=$RUNNER_TEMP/fake-chitin
+          printf '#!/bin/sh\nexec cat "%s"\n' "$PWD/Tests/HankoKitTests/Fixtures/list.json" > "$fake"
+          chmod +x "$fake"
+          menu=$("$bin" --dump -chitinPath "$fake")
+          echo "$menu"
+          grep -qx 'Hanko: 1 waiting for your signature' <<< "$menu"
+
+      - name: Zip it, the same bytes for the same app
+        id: zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          export TZ=UTC LC_ALL=C
+          name=Hanko-$VERSION-arm64.zip
+          # Fixed times, sorted names and no extra attributes (-X): the zip depends only on the files and their modes.
+          pack() { ( cd "$1"; find Hanko.app -exec touch -h -t 198001010000 {} +; find Hanko.app | sort | zip -q -X "$2" -@ ); }
+          mkdir "$RUNNER_TEMP/dist" "$RUNNER_TEMP/again" "$RUNNER_TEMP/unpacked"
+          cp -R "$RUNNER_TEMP/app/Hanko.app" "$RUNNER_TEMP/again/"
+          pack "$RUNNER_TEMP/app" "$RUNNER_TEMP/dist/$name"
+          pack "$RUNNER_TEMP/again" "$RUNNER_TEMP/again.zip"
+          cmp "$RUNNER_TEMP/dist/$name" "$RUNNER_TEMP/again.zip"
+          # What comes out of the zip still verifies.
+          unzip -q "$RUNNER_TEMP/dist/$name" -d "$RUNNER_TEMP/unpacked"
+          codesign --verify --strict "$RUNNER_TEMP/unpacked/Hanko.app"
+          cd "$RUNNER_TEMP/dist"
+          shasum -a 256 "$name" | tee "$name.sha256"
+          sha=$(cut -d ' ' -f 1 "$name.sha256")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "\`$name\`" "sha256 \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hanko-arm64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
+  publish:
+    name: publish the release
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release (and, by hand, its tag); this job checks out and runs no repo code
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hanko-arm64
+          path: dist
+
+      - name: Publish the zip and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          cd dist
+          zip=Hanko-$VERSION-arm64.zip
+          echo "$SHA256  $zip" | sha256sum --check --strict
+          sha256sum --check --strict "$zip.sha256"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag=(--verify-tag)
+          else
+            # By hand the release makes its own tag. An existing one may name another commit, so refuse it.
+            n=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$VERSION" --jq "map(select(.ref == \"refs/tags/v$VERSION\")) | length")
+            [ "$n" = 0 ] || { echo "::error::tag v$VERSION already exists"; exit 1; }
+            tag=(--target "$COMMIT")
+          fi
+          printf '%s\n' "Hanko.app for Apple silicon, macOS 14 or later, built from $COMMIT." "" "sha256 \`$SHA256\`" "" \
+            "Ad hoc signed: not Developer ID, not notarized. macOS refuses a copy downloaded with a browser. home fetches it by hash." > ../notes.md
+          # gh uploads both files to a draft and publishes it last, as an immutable release needs.
+          gh release create "v$VERSION" "${tag[@]}" --title "Hanko $VERSION" --notes-file ../notes.md "$zip" "$zip.sha256"

@@ -15,5 +15,7 @@ A macOS menu bar item that signs chitin's queued `--as bobby` intents with Touch
 - Contract: bdelanghe/chitin `docs/HANKO.md`. Its fixtures are copied in `Tests/HankoKitTests/Fixtures`, so drift in chitin fails here.
 - v1 shells out to `chitin pending --as bobby --json`, `chitin approve <id> --text-sha256 <sha>` (needs bdelanghe/chitin#249), `chitin decline <id>` and `chitin intent <id> --as bobby --json`. The signature comes from chitin-se (Secure Enclave plus Touch ID), exactly as `chitin approve` signs today.
 - chitin path: `~/.nix-profile/bin/chitin`, or `defaults write place.bdelanghe.hanko chitinPath <path>`.
-- Build: `flake.nix` (nixpkgs swiftc, as chitin builds chitin-se) gives `Applications/Hanko.app`. home takes this flake as an input, so its `flake.lock` is the pin and home's CI builds it. There is no self-updater. `swift test` runs the HankoKit tests under SwiftPM.
+- Build: `flake.nix` (nixpkgs swiftc, as chitin builds chitin-se) gives `Applications/Hanko.app`. There is no self-updater. `swift test` runs the HankoKit tests under SwiftPM.
+- Release: `.github/workflows/release.yml` tests, builds and checks the arm64 app on a GitHub-hosted Mac, then publishes `Hanko-<version>-arm64.zip` with its sha256. It runs on a `v1.2.3` tag, or by hand (a dry run unless `publish` is ticked). home pins that zip by hash and compiles nothing.
+  - The app is signed ad hoc: enough for Apple silicon to run it, but it names no developer and is not notarized. Gatekeeper refuses a copy downloaded with a browser.
 - Design: `~/.local/state/fleet-decisions/HANKO-NATIVE-DESIGN-2026-12-13.md` on phobos.
