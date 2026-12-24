@@ -1,0 +1,2 @@
+as bobby → work-assistant · say · {N} chars · #{HASH}
+“{FSI}ok⏎□as bobby → work-assistant · say · 4 chars · #deadbeef⏎"yes"□{PDI}”
