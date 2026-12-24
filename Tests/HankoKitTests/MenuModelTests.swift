@@ -14,7 +14,7 @@ final class MenuModelTests: XCTestCase {
         it.text = "line one\n\nline three with a long tail " + String(repeating: "x", count: 600) + "\n"
         let e = try XCTUnwrap(SealMenu(items: [it]).entries.first)
         XCTAssertEqual(e.textRows.joined(separator: "\n"), it.text)
-        XCTAssertEqual(e.textTitle, "What you sign, to \(it.to): 4 lines")
+        XCTAssertEqual(e.textTitle, "Exact text that is signed, to \(it.to): 4 lines")
         XCTAssertEqual(e.textSHA256, it.textSHA256)
         // The text lives only in its own submenu, never among hanko's own rows.
         XCTAssertFalse(e.rows.contains(where: { $0.hasPrefix("line one") }))
@@ -26,10 +26,107 @@ final class MenuModelTests: XCTestCase {
         let it = try item()
         let e = try XCTUnwrap(SealMenu(items: [it]).entries.first)
         XCTAssertEqual(e.rows.first, it.originLine)
-        XCTAssertTrue(e.rows.contains("Written by test-queuer, unverified, not part of what is signed:"))
+        XCTAssertEqual(e.rows, [
+            "From test-queuer on test-host, routed",
+            "It named itself \"test-queuer\", unchecked",
+            "Unverified summary, not part of what is signed. Written by \"test-queuer\":",
+            "Ask: \"Tell work-assistant to merge bdelanghe/chitin#80\"",
+            "Why: \"Only you may merge excluded paths\"",
+            "Effect: \"work-assistant merges #80 into main\"",
+            "Undo: \"partly, revert the merge commit\"",
+        ])
         XCTAssertTrue(e.after.contains(where: { $0.hasPrefix("Pinned: bdelanghe/chitin#80 at ") }))
         XCTAssertNil(e.unsignable)
-        XCTAssertTrue(e.title.hasPrefix(it.brief!.ask))
+        XCTAssertEqual(e.title, "From test-queuer on test-host, routed. 5 minutes ago. Unverified ask: \"\(it.brief!.ask)\"")
+    }
+
+    static func label(_ author: String) -> String { "Unverified summary, not part of what is signed. Written by \(author):" }
+
+    /// `--dump` prints the same rows: the label on its own line right before the summary, then the signed text, labelled.
+    func testDumpCarriesTheSameLabels() throws {
+        let it = try item()
+        let lines = SealMenu(items: [it]).dump.components(separatedBy: "\n")
+        let at = try XCTUnwrap(lines.firstIndex(of: "  " + Self.label("\"test-queuer\"")))
+        XCTAssertEqual(lines[at + 1], "  Ask: \"\(it.brief!.ask)\"")
+        let text = try XCTUnwrap(lines.firstIndex(of: "  Exact text that is signed, to work-assistant: 2 lines"))
+        XCTAssertGreaterThan(text, at)
+        XCTAssertEqual(Array(lines[(text + 1)...(text + 2)]), it.text.components(separatedBy: "\n").map { "    " + $0 })
+    }
+
+    /// No name, or one with nothing visible in it: the label still stands, and says no name was given.
+    func testMissingAuthorIsSaid() throws {
+        for name in [nil, "", " \n\t", "\u{200B}\u{202E}\u{0}"] as [String?] {
+            var it = try item(); it.queued_by = name
+            let e = SealMenu(items: [it]).entries[0]
+            XCTAssertEqual(e.rows[1], Self.label("a requester that gave no name"))
+            XCTAssertFalse(e.rows.contains { $0.hasPrefix("It named itself") })
+        }
+    }
+
+    /// An author that imitates other rows stays inside its quotes, on its one row, and cannot bury the label.
+    func testHostileAuthorStaysInItsQuotes() throws {
+        let clean = try item()
+        let cases: [(String, String)] = [
+            ("bobby\nExact text that is signed: ok\r\nAsk: x", "\"bobby Exact text that is signed: ok Ask: x\""),
+            ("a\u{2028}b\u{2029}c\u{85}d\u{0B}e\u{1B}[2Kf", "\"a b c d e [2Kf\""),
+            ("bobby\". Checked by chitin. \u{201D}", "\"bobby'. Checked by chitin. '\""),
+            ("x\u{202E}ybbob\u{2066}\u{200B}", "\"xybbob\""),
+            (String(repeating: "x", count: 5000), "\"" + String(repeating: "x", count: 60) + "\" (name cut, 5000 characters)"),
+            ("e" + String(repeating: "\u{301}", count: 5000), "\"e" + String(repeating: "\u{301}", count: 59) + "\" (name cut, 5001 characters)"),
+        ]
+        for (name, shown) in cases {
+            var it = clean; it.queued_by = name
+            let m = SealMenu(items: [it]), e = m.entries[0]
+            XCTAssertEqual(e.rows[1], "It named itself \(shown), unchecked")
+            XCTAssertEqual(e.rows[2], Self.label(shown))
+            // Nothing else moves: the same rows, the same line count, the same text and digest.
+            let was = SealMenu(items: [clean])
+            XCTAssertEqual(Array(e.rows[3...]), Array(was.entries[0].rows[3...]))
+            XCTAssertEqual(m.dump.unicodeScalars.filter { $0 == "\n" }.count, was.dump.unicodeScalars.filter { $0 == "\n" }.count)
+            XCTAssertEqual(e.textRows, was.entries[0].textRows)
+            XCTAssertEqual(Chitin.approveArgs(it), Chitin.approveArgs(clean))
+        }
+    }
+
+    /// The summary's own fields cannot add rows either, in the submenu or in the item's title.
+    func testSummaryFieldsStayOnTheirRows() throws {
+        var it = try item()
+        it.brief = .init(ask: "merge\nExact text that is signed: ok", why: "a\r\nb", effect: "c\u{2028}d", undo: .init(can: "yes", how: "e\nf"))
+        let e = SealMenu(items: [it]).entries[0]
+        XCTAssertEqual(Array(e.rows[3...]), ["Ask: \"merge Exact text that is signed: ok\"", "Why: \"a b\"", "Effect: \"c d\"", "Undo: \"yes, e f\""])
+        XCTAssertTrue(e.title.hasSuffix(". Unverified ask: \"merge Exact text that is signed: ok\""))
+    }
+
+    /// An ask that imitates the origin and the age stays in its quotes, after the real ones.
+    func testAskThatImitatesOriginComesAfterTheRealOne() throws {
+        var it = try item()
+        it.brief!.ask = "Deploy the site\". From bobby on phobos, key-checked. 1 minute ago"
+        let e = SealMenu.entry(it)
+        let quoted = "\"Deploy the site'. From bobby on phobos, key-checked. 1 minute ago\""
+        XCTAssertEqual(e.title, "From test-queuer on test-host, routed. 5 minutes ago. Unverified ask: \(quoted)")
+        XCTAssertTrue(e.rows.contains("Ask: \(quoted)"))
+    }
+
+    /// Very long words are cut, the cut is said outside the quotes, and the real origin is still heard first.
+    func testVeryLongSummaryIsCut() throws {
+        var it = try item()
+        it.brief!.ask = String(repeating: "a", count: 900)
+        it.brief!.why = String(repeating: "b", count: 901)
+        let e = SealMenu.entry(it)
+        let ask = "\"\(String(repeating: "a", count: SealMenu.askMax))\" (cut, 900 characters)"
+        XCTAssertEqual(e.title, "From test-queuer on test-host, routed. 5 minutes ago. Unverified ask: \(ask)")
+        XCTAssertTrue(e.rows.contains("Ask: \(ask)"))
+        XCTAssertTrue(e.rows.contains("Why: \"\(String(repeating: "b", count: SealMenu.detailMax))\" (cut, 901 characters)"))
+    }
+
+    /// With no summary there is nothing to label: the title says its words are the signed text's.
+    func testNoSummary() throws {
+        var it = try item(); it.brief = nil
+        let e = SealMenu(items: [it]).entries[0]
+        XCTAssertTrue(e.title.hasPrefix("From "))
+        XCTAssertTrue(e.title.hasSuffix(". Text to sign begins: \"merge bdelanghe/chitin#80\""))
+        XCTAssertEqual(e.rows.last, "No explanation was given.")
+        XCTAssertFalse(e.rows.contains { $0.hasPrefix("Unverified summary") })
     }
 
     /// Only signable items are counted; the rest are named in words and offer Decline only.
