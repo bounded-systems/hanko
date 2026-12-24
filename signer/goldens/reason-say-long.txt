@@ -1,0 +1,2 @@
+as bobby → work-assistant · say · 400 chars · PART NOT SHOWN (100 chars) · #{HASH}
+“{FSI}{HEAD}⟦ 100 not shown ⟧{TAIL}{PDI}”

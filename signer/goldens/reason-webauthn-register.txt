@@ -1,0 +1,1 @@
+as bobby → sign.example.net · ADD A PASSKEY that can approve your queued messages from https://sign.example.net: credential #{CRED} "iPhone 17" · #{HASH}
