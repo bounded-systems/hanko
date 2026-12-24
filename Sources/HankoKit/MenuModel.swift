@@ -5,9 +5,11 @@ import Foundation
 public struct SealMenu: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public var id: String
-        /// The item's row in the menu: ask (or the text's first line), then origin, then age.
+        /// The item's row in the menu: origin, then age, then the ask, labelled unverified (or the text's first line,
+        /// labelled so). The requester's words come last, quoted and cut, so nothing of hanko's is heard after them.
         public var title: String
-        /// The submenu, top to bottom: `rows` (origin first, then the queuer's brief, labelled unverified), then the
+        /// The submenu, top to bottom: `rows` (origin first, then a row saying the summary is unverified, unsigned and whose
+        /// it is, then the summary), then the
         /// `textTitle` row whose own submenu holds the exact signed text line by line with nothing cut (a structural
         /// boundary: a text line can never pass for one of hanko's rows), then `after` (pins, why it can't be signed).
         /// Approve and Decline are added after these by the app.
@@ -51,18 +53,23 @@ public struct SealMenu: Equatable, Sendable {
 
     static func entry(_ item: PendingItem) -> Entry {
         let lines = item.text.components(separatedBy: "\n")
-        var rows = [item.originLine]
-        if let q = item.queued_by { rows.append("It named itself \(q), unchecked") }
+        let origin = Self.oneLine(item.originLine)
+        var rows = [origin]
+        let author = Self.author(item.queued_by)
+        if let q = author { rows.append("It named itself \(q), unchecked") }
         if let b = item.brief {
-            rows.append("Written by \(item.queued_by ?? "the queuer"), unverified, not part of what is signed:")
-            rows.append("Ask: \(b.ask)")
-            rows.append("Why: \(b.why)")
-            rows.append("Effect: \(b.effect)")
-            if let u = b.undo { rows.append("Undo: \([u.can, u.how].compactMap { $0 }.joined(separator: ", "))") }
+            // The fixed words come first, so no author name can push them out of hearing.
+            rows.append("Unverified summary, not part of what is signed. Written by \(author ?? "a requester that gave no name"):")
+            rows.append("Ask: \(Self.quoted(b.ask, max: Self.askMax))")
+            rows.append("Why: \(Self.quoted(b.why, max: Self.detailMax))")
+            rows.append("Effect: \(Self.quoted(b.effect, max: Self.detailMax))")
+            if let u = b.undo {
+                rows.append("Undo: \(Self.quoted([u.can, u.how].compactMap { $0 }.joined(separator: ", "), max: Self.detailMax))")
+            }
         } else {
             rows.append("No explanation was given.")
         }
-        let textTitle = "What you sign, to \(item.to): \(lines.count) \(lines.count == 1 ? "line" : "lines")"
+        let textTitle = "Exact text that is signed, to \(Self.oneLine(item.to)): \(lines.count) \(lines.count == 1 ? "line" : "lines")"
         var after: [String] = []
         for p in item.pins ?? [] { after.append("Pinned: \(p.repo)#\(p.pr) at \(String(p.sha.prefix(12)))") }
         let unsignable = item.unsignableReason
@@ -86,11 +93,54 @@ public struct SealMenu: Equatable, Sendable {
             break
         }
         if let u = unsignable { after.append("Cannot be signed: \(u) You may decline it.") }
-        let head = item.brief?.ask ?? lines.first ?? item.id
-        let title = [head, item.originLine, item.ageLine].filter { !$0.isEmpty }.joined(separator: ". ")
+        // The ask is heard here, before the submenu opens, so it carries its own label. It goes last: quote marks are
+        // often not spoken, so an ask that imitates the origin and age must come after the real ones.
+        let words = item.brief.map { "Unverified ask: \(Self.quoted($0.ask, max: Self.askMax))" }
+            ?? (Self.oneLine(lines[0]).isEmpty ? "Text to sign begins with a blank line"
+                : "Text to sign begins: \(Self.quoted(lines[0], max: Self.askMax))")
+        let title = [origin, item.ageLine, words].filter { !$0.isEmpty }.joined(separator: ". ")
         return Entry(id: item.id, title: unsignable == nil ? title : "Decline only: \(title)", rows: rows,
                      textTitle: textTitle, textRows: lines, after: after, textSHA256: item.textSHA256, unsignable: unsignable,
                      approveTitle: approveTitle)
+    }
+
+    /// Someone else's words as part of one row: line breaks, controls and runs of spaces become one space, and invisible
+    /// characters (zero-width, text-direction) are dropped, so the words cannot start a row of their own or reorder one.
+    /// Only for hanko's rows. The signed text is never passed through here, except its first line in an item's title.
+    static func oneLine(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        var gap = false
+        for u in s.unicodeScalars {
+            let p = u.properties
+            if p.isWhitespace || p.generalCategory == .control { gap = true; continue }
+            if p.isDefaultIgnorableCodePoint || p.generalCategory == .format { continue }
+            if gap && !out.isEmpty { out.append(" ") }
+            gap = false
+            out.append(u)
+        }
+        return String(out)
+    }
+
+    /// The longest author name a row shows, in Unicode scalars (so stacked accents count too).
+    static let authorMax = 60
+
+    /// The longest ask, and the longest why, effect or undo, a row shows, in Unicode scalars.
+    static let askMax = 200
+    static let detailMax = 500
+
+    /// The requester's own name for itself, quoted and cut at `authorMax`. nil when it gave no name.
+    static func author(_ name: String?) -> String? {
+        oneLine(name ?? "").isEmpty ? nil : quoted(name ?? "", max: authorMax, cutNote: "name cut")
+    }
+
+    /// Someone else's words in quotes: one line, their own double quotes made single so they cannot close them, and cut
+    /// at `max` with the cut said outside them.
+    static func quoted(_ words: String, max: Int, cutNote: String = "cut") -> String {
+        let quotes: Set<Unicode.Scalar> = ["\"", "\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{2033}", "\u{FF02}"]
+        let all = oneLine(words).unicodeScalars.map { quotes.contains($0) ? "'" : $0 }
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: all.prefix(max))
+        return "\"\(String(kept))\"" + (all.count > max ? " (\(cutNote), \(all.count) characters)" : "")
     }
 
     /// A text line as a menu row: an empty line is said in words.
