@@ -1,11 +1,11 @@
 // hanko's signature checks: no host state, no network, no dependencies beyond node:crypto. The caller reads the trust root and the
 // record and passes both in. Ported from chitin's src/identity.ts, src/webauthn.ts and src/verify.ts.
 //
-// Every check here is stateless. It proves who signed which bytes. It does not say that an approval is unused, unexpired or still
-// wanted: a caller that acts on one keeps that state itself.
+// Every check here is stateless. It proves who signed which bytes. It does not say that an approval is unused or still wanted: a caller
+// that acts on one keeps that state itself. Only `checkFreshPasskeyApproval` checks a stored approval's age.
 
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from "node:crypto";
-import { canonical, type Frame } from "./canonical.ts";
+import { canonical, payloadFields, type Frame } from "./canonical.ts";
 
 export { canonical, payloadFields, payloadJSON, type Frame } from "./canonical.ts";
 
@@ -372,4 +372,48 @@ export function checkApprovalFor(id: string, record: unknown, want: { as: string
   }
   if (!lines.includes(want.line)) return { ok: false, reason: "the signed text does not carry the subject pin" };
   return out;
+}
+
+/** A passkey approval is fresh for less than this long after its signed issue time. */
+export const APPROVAL_FRESH_MS = 24 * 60 * 60 * 1000;
+/** The last refusal `checkFreshPasskeyApproval` can give: everything but the text was as wanted. */
+export const OTHER_TEXT = "the signed text is not exactly the expected text";
+
+export type FreshApprovalWant = {
+  as: string;
+  root: Root;
+  /** The address the signature must name: the router, or the recipient itself when the message goes there directly. */
+  hop: string;
+  /** The final recipient of a routed message. Leave it out for a direct one; the other form is then refused. */
+  toFinal?: string;
+  /** The whole signed text, character for character. */
+  text: string;
+  /** The current time, in milliseconds. */
+  now: number;
+};
+
+/** Signed values only. `from` and `nonce` together name the approval: record its use under both. */
+export type FreshApprovalOut = { ok: true; from: string; nonce: string; signedAt: string; keyId: string } | { ok: false; reason: string };
+
+/**
+ * `checkSignedRecord`, plus: signed by a passkey, issued less than 24 hours ago, addressed as `want` says, and carrying exactly `want.text` and
+ * no other signed content. It keeps no state, so it cannot tell whether the approval was used before. The text is compared last.
+ */
+export function checkFreshPasskeyApproval(id: string, record: unknown, want: FreshApprovalWant): FreshApprovalOut {
+  const out = checkSignedRecord(id, record, want);
+  if (!out.ok) return out;
+  const { frame, hop, sig } = out.rec;
+  const env = out.signer === "passkey" ? decodeSig(sig) : null;
+  if (!env) return { ok: false, reason: "the approval is not signed by a passkey" };
+  if (!NONCE.test(frame.nonce)) return { ok: false, reason: "the signed nonce is not 32 lowercase hex digits" };
+  // The signed fields themselves, so nothing the signature covers goes unseen: three for a direct message, six for a routed one.
+  const [text, conversation, reply, toFinal, via = "", originalFrom = "", ...rest] = payloadFields(frame);
+  if (conversation !== "" || reply !== "" || via !== "" || originalFrom !== "" || rest.length > 0)
+    return { ok: false, reason: "the approval signs more than its text and its recipient" };
+  if (hop !== want.hop || toFinal !== want.toFinal) return { ok: false, reason: "the approval is not addressed to the expected recipient" };
+  // Written so that a time which does not parse refuses.
+  const age = want.now - Date.parse(env.iat);
+  if (!(age < APPROVAL_FRESH_MS && age >= -IAT_AHEAD_MS)) return { ok: false, reason: "the approval's signed time is not within the last 24 hours" };
+  if (text !== want.text) return { ok: false, reason: OTHER_TEXT };
+  return { ok: true, from: frame.from, nonce: frame.nonce, signedAt: env.iat, keyId: out.keyId };
 }
