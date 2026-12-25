@@ -9,6 +9,7 @@ vendor this folder, pinned by hash.
 | `verify(title, root, canonicalBytes, sig)` | the delivery check: external-signer, key-file or passkey (`wa1.`) signature |
 | `checkSignedRecord(id, record, {as, root})` | is this approval record signed by `as` |
 | `checkApprovalFor(id, record, {as, root, line})` | the same, and the signed text carries `line` |
+| `checkFreshPasskeyApproval(id, record, {as, root, hop, toFinal, text, now})` | is it a passkey approval, issued less than 24 hours ago, of exactly `text` |
 
 `root` is the signing part of a title's record in `seats.json`: `publicKey`, `signer` and `webauthn`. The caller reads it from a place
 it trusts.
@@ -22,10 +23,16 @@ One bad entry, or more than 16 entries, refuses the whole root, and with it ever
 
 Do not replace chitin's check with this library until it has been tried on a real record.
 
+## Fresh passkey approvals
+
+`checkFreshPasskeyApproval` compares the whole signed text and the address, and refuses an approval that signs anything else, such as a
+conversation or reply id. Its time is the issue time the passkey signed, never the record's `at`. It returns signed values only. It keeps
+no state: the caller passes the current time in and records each use itself.
+
 ## What a pass does not mean
 
-These checks are stateless. They prove who signed which bytes, not that an approval is unused, unexpired or still wanted. There is no
-expiry check and no check of the nonce's shape.
+These checks are stateless. They prove who signed which bytes, not that an approval is unused or still wanted. Only
+`checkFreshPasskeyApproval` checks a stored approval's age and the nonce's shape.
 
 - The signature covers `hop`, and in `frame` only the op, the sender, the nonce and the named fields of that op
   (`payloadFields`). Any other field of `frame` or of the record is not signed. Do not act on it.

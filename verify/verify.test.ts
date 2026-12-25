@@ -9,10 +9,12 @@ import {
   canonical,
   challengeFor,
   checkApprovalFor,
+  checkFreshPasskeyApproval,
   checkSignedRecord,
   coseP256,
   endorsementInput,
   keyIdOf,
+  OTHER_TEXT,
   passkeysOf,
   payloadJSON,
   SIG_PREFIX,
@@ -234,4 +236,109 @@ test("in an approval block, only the block's lines can be pinned", () => {
   assert.equal(pinned(`${block}\n\n${prose}`, "request-sha256: " + "a".repeat(64)).ok, true);
   refused(pinned(`${block}\n\n${prose}`, prose), /does not carry/);
   refused(pinned(`${block}\n${prose}`, prose), /approval block is malformed/);
+});
+
+// ---- Fresh passkey approvals. Each case is signed again after its change, so only the check under test can refuse it.
+
+const HOUR = 60 * 60 * 1000;
+const issued = Date.parse(at);
+const direct = { as: "owner", root, hop: "agent", text: frame.text, now: issued + HOUR };
+const routed = { ...direct, hop: "router", toFinal: "agent" };
+type Asked = { fields?: object; hop?: string; claims?: Claims; want?: object; extra?: object; id?: string };
+
+function fresh(o: Asked = {}) {
+  const f = { ...frame, ...o.fields };
+  const hop = o.hop ?? "agent";
+  const id = o.id ?? "0123456789ab";
+  const sig = assertion({ over: canonical(f, hop), ...o.claims });
+  return checkFreshPasskeyApproval(id, record(sig, { id, hop, frame: f, ...o.extra }), { ...direct, ...o.want });
+}
+
+test("a fresh passkey approval of exactly the expected text passes, direct or routed, and returns signed values only", () => {
+  const want = { ok: true, from: "owner", nonce: frame.nonce, signedAt: at, keyId: keyIdOf(passkey.publicKey) };
+  assert.deepEqual(fresh(), want);
+  assert.deepEqual(fresh({ hop: "router", fields: { to_final: "agent" }, want: routed }), want);
+  assert.deepEqual(fresh({ fields: { job: "unsigned" }, extra: { to: "elsewhere", note: "unsigned" } }), want);
+});
+
+test("a fresh approval must be signed by the expected sender's own passkey", () => {
+  refused(fresh({ want: { as: "other" } }), /not from other/);
+  refused(fresh({ fields: { from: "other" } }), /not from owner/);
+  refused(fresh({ want: { root: { ...root, publicKey: spki(p256().publicKey) } } }), /unknown credential/);
+  refused(fresh({ want: { root: { ...root, webauthn: { ...rp } } } }), /unknown credential/);
+  const unendorsed = { ...root, webauthn: { ...rp, credentials: [{ ...credential, endorsement: signB64(p256().privateKey, "x") }] } };
+  refused(fresh({ want: { root: unendorsed } }), /unknown credential/);
+});
+
+test("a fresh approval signed by the external signer is refused, whatever its record says about the time", () => {
+  const sig = signB64(owner.privateKey, canonical(frame, "agent"));
+  assert.equal(checkSignedRecord("0123456789ab", record(sig, { hop: "agent" }), { as: "owner", root }).ok, true);
+  for (const time of [at, new Date(direct.now).toISOString()])
+    refused(checkFreshPasskeyApproval("0123456789ab", record(sig, { hop: "agent", at: time }), direct), /not signed by a passkey/);
+});
+
+test("only the signed issue time counts, and it cannot be left out or changed", () => {
+  refused(fresh({ claims: { extra: { iat: undefined } } }), /malformed passkey assertion/);
+  refused(fresh({ claims: { extra: { iat: "2026-01-02T00:30:00.000Z" } } }), /challenge does not match/);
+  assert.equal(fresh({ extra: { at: "2020-01-01T00:00:00.000Z" } }).ok, true);
+  refused(fresh({ extra: { at: "2026-01-04T00:00:00.000Z" }, want: { now: issued + 48 * HOUR } }), /not within the last 24 hours/);
+});
+
+test("an approval is fresh for less than 24 hours, and at most 60 seconds ahead", () => {
+  const seen = (now: number) => fresh({ want: { now } });
+  assert.equal(seen(issued + 24 * HOUR - 1).ok, true);
+  refused(seen(issued + 24 * HOUR), /not within the last 24 hours/);
+  assert.equal(seen(issued - 60_000).ok, true);
+  refused(seen(issued - 60_001), /not within the last 24 hours/);
+  refused(seen(NaN), /not within the last 24 hours/);
+  // It has the shape of a time, but it is not one.
+  refused(fresh({ claims: { iat: "2026-13-02T00:00:00.000Z" } }), /not within the last 24 hours/);
+});
+
+test("the whole signed text must be the expected text", () => {
+  const t = frame.text;
+  for (const text of [`${t}\n`, `\n${t}`, ` ${t}`, `${t}\nmore`, `more\n${t}`, t.replace("\n", "\nmore\n"), t.replace("@1", "@2"), `Do not do this:\n> ${t}`, t.toUpperCase(), ""])
+    refused(fresh({ fields: { text } }), new RegExp(`^${OTHER_TEXT}$`));
+  refused(fresh({ want: { text: undefined } }), new RegExp(`^${OTHER_TEXT}$`));
+});
+
+test("a fresh approval must be addressed as expected", () => {
+  const viaRouter = { hop: "router", fields: { to_final: "agent" } };
+  refused(fresh({ hop: "elsewhere" }), /expected recipient/);
+  refused(fresh({ ...viaRouter, want: { ...routed, toFinal: "elsewhere" } }), /expected recipient/);
+  refused(fresh({ ...viaRouter, hop: "elsewhere", want: routed }), /expected recipient/);
+  refused(fresh({ hop: "router", want: routed }), /expected recipient/);
+  refused(fresh({ hop: "agent", fields: { to_final: "agent" } }), /expected recipient/);
+  refused(fresh({ ...viaRouter, want: { hop: undefined, toFinal: "agent" } }), /expected recipient/);
+});
+
+test("a fresh approval may sign nothing besides its text and recipient", () => {
+  const more = [{ conversation_id: "c" }, { in_reply_to: "m" }, { via: "v" }, { original_from: "o" }, { meta: { k: "v" } }, { kind: "k" }, { bridge: { k: "v" } }];
+  for (const fields of more) {
+    refused(fresh({ fields }), /signs more than/);
+    refused(fresh({ hop: "router", fields: { to_final: "agent", ...fields }, want: routed }), /signs more than/);
+  }
+});
+
+test("an empty conversation_id signs the same bytes as none, so it passes", () => {
+  const fields = { conversation_id: "" };
+  assert.equal(canonical({ ...frame, ...fields }, "agent"), canonical(frame, "agent"));
+  assert.deepEqual(fresh({ fields }), fresh());
+  assert.equal(fresh({ fields }).ok, true);
+});
+
+test("a fresh approval's nonce is 32 lowercase hex digits", () => {
+  for (const nonce of ["b".repeat(31), "b".repeat(33), "B".repeat(32), "../" + "b".repeat(29), ""]) refused(fresh({ fields: { nonce } }), /signed nonce is not/);
+});
+
+test("a copy of an approval under another id has the same sender and nonce", () => {
+  assert.deepEqual(fresh({ id: "ffffffffffff" }), fresh());
+  refused(fresh({ extra: { id: "ffffffffffff" } }), /names intent/);
+});
+
+test("the text is compared last, so every other fault is named first", () => {
+  const text = "something else";
+  refused(fresh({ fields: { text }, want: { now: issued + 25 * HOUR } }), /not within the last 24 hours/);
+  refused(fresh({ fields: { text }, hop: "elsewhere" }), /expected recipient/);
+  refused(fresh({ fields: { text, in_reply_to: "m" } }), /signs more than/);
 });
