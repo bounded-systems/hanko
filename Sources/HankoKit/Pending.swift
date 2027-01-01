@@ -43,6 +43,9 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
     public var origin: Origin?
     public var pins: [Pin]?
     public var unpinned: String?
+    /// Why this sign could never run, when chitin sends it: a pin no longer holds (the head moved, a required check is red, the
+    /// pull request closed). Decline only.
+    public var cannot_run: String?
     public var blobs_ok: Bool?
     public var text_hash: String?
     public var gated: Bool?
@@ -168,6 +171,12 @@ public struct PendingItem: Codable, Identifiable, Equatable, Sendable {
 
     /// Why this item may only be declined, or nil when it may be signed.
     public var unsignableReason: String? {
+        // First: such an item can also be marked expired, and "It has expired." would hide why it cannot run.
+        // Any value that is present, even an empty one, is decline only.
+        if let c = cannot_run {
+            if c.isEmpty { return "It cannot run (chitin gave no reason)." }
+            return "It \(c.hasPrefix("cannot run") ? "" : "cannot run: ")\(c)."
+        }
         if expired == true { return "It has expired." }
         if declined == true { return "It was already declined." }
         if origin == nil { return "It has no verified origin." }

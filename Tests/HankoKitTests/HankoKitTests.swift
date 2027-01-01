@@ -50,6 +50,25 @@ final class HankoKitTests: XCTestCase {
         XCTAssertEqual(it.unsignableReason, "it asks to merge a pull request it does not pin")
     }
 
+    func testCannotRunShowsWhyEvenWhenExpired() throws {
+        let json = #"[{"id":"e6070e991555","as":"bobby","to":"x","text":"t","expired":true,"cannot_run":"cannot run: a/b#1: head red: eval (required)"}]"#
+        var it = try XCTUnwrap(PendingDecoder.decode(Data(json.utf8)).first)
+        XCTAssertEqual(it.unsignableReason, "It cannot run: a/b#1: head red: eval (required).")
+        it.cannot_run = "a/b#1: pin moved"
+        XCTAssertEqual(it.unsignableReason, "It cannot run: a/b#1: pin moved.")
+    }
+
+    func testEmptyCannotRunIsStillDeclineOnly() async throws {
+        var it = try XCTUnwrap(PendingDecoder.decode(fixture("list")).first)
+        XCTAssertNil(it.unsignableReason)
+        it.cannot_run = ""
+        XCTAssertEqual(it.unsignableReason, "It cannot run (chitin gave no reason).")
+        let r = FakeRunner(CommandResult(status: 0, stdout: "", stderr: ""))
+        let res = await Chitin(path: "/fake/chitin", runner: r).approve(it)
+        XCTAssertEqual(res.status, 2)
+        XCTAssertEqual(r.calls, [], "approve must never reach chitin for an item that cannot run")
+    }
+
     func testCommandsAreExactlyOneItem() async throws {
         let it = try XCTUnwrap(PendingDecoder.decode(fixture("list")).first)
         let r = FakeRunner(CommandResult(status: 0, stdout: "", stderr: ""))
