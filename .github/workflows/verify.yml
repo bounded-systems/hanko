@@ -15,3 +15,5 @@ jobs:
         with:
           node-version: 24
       - run: node --test verify/verify.test.ts
+      - name: the listening trial
+        run: node --test trial/listen.test.ts
