@@ -1,9 +1,9 @@
 name: signer
 
-# Compiles the Secure Enclave signer's source and checks its usage path. It builds nothing that is shipped: no artifact is uploaded
-# and nothing is published. A runner has no Secure Enclave, so this proves the build, not a signature.
+# Checks that the Secure Enclave signer's source is the named snapshot. It does not compile it: that needs a Mac, and hosted
+# Macs are not used (Bobby, 2027-01-01).
 #
-# Only on a version tag or by hand: macOS jobs do not run on pull requests or on pushes to main.
+# Only on a version tag or by hand.
 on:
   push:
     tags: [ 'v[0-9]+.[0-9]+.[0-9]+' ]
@@ -12,9 +12,9 @@ on:
 permissions: {}
 
 jobs:
-  build:
-    runs-on: macos-15 # GitHub-hosted, arm64
-    timeout-minutes: 10
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -23,8 +23,3 @@ jobs:
           persist-credentials: false
       - name: the source is the named snapshot
         run: test "$(git hash-object signer/se/main.swift)" = 204efc236d058959c0803e23a014e45537572c30
-      - run: xcrun swiftc -O signer/se/main.swift -o chitin-se
-      - name: chitin-se prints its usage and refuses an empty command
-        run: |
-          ./chitin-se 2>&1 | grep -q "usage: chitin-se keygen"
-          if ./chitin-se; then exit 1; fi
