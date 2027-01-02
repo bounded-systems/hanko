@@ -1,6 +1,10 @@
 name: release
 # Builds the arm64 Hanko.app that home pins by hash, and publishes it as a GitHub release. Runs only on a version tag or
-# by hand, never on a pull request or a push to main (Bobby, 2026-12-20: macOS jobs only on release CI, hosted only).
+# by hand, never on a pull request or a push to main.
+#
+# IT STOPS AT THE FIRST JOB TODAY. Hosted Macs are not used (Bobby, 2027-01-01), and this repo has no Mac runner of its
+# own. To release again: register our own Apple silicon Mac for this repo, used by this workflow only and never by a pull
+# request, then delete the `mac` job and `needs: mac`.
 #
 # The version is chosen here, at release time: the tag (v1.2.3), or the `version` input. Nothing in the tree carries it.
 # By hand it is a dry run unless `publish` is ticked: it tests, builds, checks and keeps the zip as a run artifact.
@@ -33,9 +37,20 @@ defaults:
     shell: bash # adds -e and pipefail
 
 jobs:
+  mac:
+    name: a Mac runner of our own is needed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Stop
+        run: |
+          echo "::error::No release was made. Hanko needs a Mac to build, hosted Macs are not used, and this repo has no Mac runner of its own. The top of release.yml says what to do."
+          exit 1
+
   build:
     name: test and build (arm64)
-    runs-on: macos-15 # GitHub-hosted, arm64
+    needs: mac
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 30
     permissions:
       contents: read

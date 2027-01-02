@@ -25,9 +25,8 @@ by made-up or already public ones; `reason-presence-away.txt` and `reason-presen
 
 ## What is checked
 
-The `signer` workflow compiles `se/main.swift` on a hosted Mac and checks that it prints its usage and refuses an empty command.
-It runs only on a version tag or by hand, never on a pull request or a push to main. A runner has no Secure Enclave, so this
-proves the build, not a signature.
+The `signer` workflow checks that `se/main.swift` is the named snapshot. It runs only on a version tag or by hand. It does not
+compile the source: that needs a Mac, and hosted Macs are not used.
 
 ## Not here yet
 
